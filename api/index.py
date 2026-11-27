@@ -1,4 +1,5 @@
 import os
+import secrets
 from datetime import datetime, timezone
 from typing import Optional
 from bson import ObjectId
@@ -58,6 +59,7 @@ class DoctorIn(BaseModel):
 
 class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=3000)
+    conversation_id: Optional[str] = Field(default=None, max_length=100)
 
 class SettingsIn(BaseModel):
     clinic_name: str = Field(min_length=2, max_length=120)
@@ -174,10 +176,15 @@ async def chat(payload: ChatIn):
         "seek urgent medical/dental care immediately and not to wait for a chatbot response."
     )
 
+    conversation_id = payload.conversation_id or secrets.token_urlsafe(24)
+    conversation = collection("conversations").find_one({"_id": conversation_id}) or {}
+    history = conversation.get("messages", [])[-12:]
+    contents = history + [{"role": "user", "parts": [{"text": payload.message}]}]
+
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     request_body = {
         "systemInstruction": {"parts": [{"text": context}]},
-        "contents": [{"role": "user", "parts": [{"text": payload.message}]}],
+        "contents": contents,
         "generationConfig": {"temperature": 0.3, "maxOutputTokens": 700},
     }
 
@@ -189,7 +196,6 @@ async def chat(payload: ChatIn):
                 json=request_body,
             )
         if response.is_error:
-            # Keep provider credentials and raw response details out of client-facing errors.
             raise HTTPException(502, f"Gemini API returned HTTP {response.status_code}. Check the API key, model access, and quota.")
         data = response.json()
         parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
@@ -203,13 +209,19 @@ async def chat(payload: ChatIn):
     except Exception:
         raise HTTPException(502, "Gemini request failed. Check the API configuration and try again.")
 
+    updated_history = contents + [{"role": "model", "parts": [{"text": reply}]}]
+    collection("conversations").update_one(
+        {"_id": conversation_id},
+        {"$set": {"messages": updated_history[-12:], "updated_at": datetime.now(timezone.utc)}},
+        upsert=True,
+    )
     collection("calls").insert_one({
         "phone": None,
         "summary": payload.message[:240],
         "outcome": "Text chatbot",
         "created_at": datetime.now(timezone.utc),
     })
-    return {"reply": reply, "model": model}
+    return {"reply": reply, "model": model, "conversation_id": conversation_id}
 
 
 @app.get("/api")
