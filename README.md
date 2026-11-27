@@ -1,11 +1,31 @@
-# DentalCare AI
+# DentalCare AI — clinic workspace
 
-Responsive dental clinic workspace prototype with an appointment request flow, doctor availability overview, AI receptionist demo panel and clinic activity dashboard.
+A Vercel-deployable clinic workspace with a responsive dashboard, FastAPI API, MongoDB persistence and an optional OpenAI-compatible receptionist chat endpoint.
 
-## Run locally
+## Deploy to Vercel
 
-Open `index.html` in a browser. No build step or API key is required.
+1. Import `Poisoned-hiroto/Dental-ai-agent` into Vercel and select the `main` branch.
+2. Set the project root to the repository root.
+3. Create a MongoDB Atlas database and database user. Configure network access according to Atlas guidance; do not leave an unrestricted network rule in production.
+4. Add the variables from `.env.example` in Vercel → Project → Settings → Environment Variables. Never put API keys in browser JavaScript or commit real secrets.
+5. Deploy. Test `/api/health`, then open the site.
 
-## Important
+## Features in this MVP
 
-This is a frontend demonstration with sample data. It does not place phone calls, run a live AI model, authenticate clinic staff, verify patient identity, check a real appointment database, or store patient records. Connect and secure the backend, database, AI and telephony providers before using it with a real clinic. Do not enter real patient information into this demo.
+- Dashboard counts from stored records
+- Patient creation with duplicate-phone guard and generated Patient ID
+- Appointment requests with basic overlap checking and status updates
+- Doctor directory
+- Clinic settings
+- AI receptionist text test using an OpenAI-compatible chat-completions endpoint
+- Call-log entries for text test interactions
+
+## Important limitations before real clinics
+
+This is an MVP foundation, not yet a production healthcare system. The appointment overlap check is a basic check and is not concurrency-safe; implement atomic slot reservation/transactions and doctor-specific schedules before accepting live bookings. Treatment durations are simple defaults. There is no authentication, role-based access control, OTP identity verification, telephony integration, SMS/WhatsApp messaging, calendar sync, clinical-record module, audit trail, backup/retention policy or DPDP compliance workflow yet. Do not store real patient or clinical data until those controls are implemented and reviewed.
+
+The AI endpoint only handles text. It must not diagnose, prescribe, reveal patient records or claim that a requested slot is booked. Phone calls require a telephony provider, phone number and secure webhook integration.
+
+## Local preview
+
+Open `index.html` to preview the UI. API-backed pages require a Vercel deployment or a local FastAPI server configured with the same environment variables.
