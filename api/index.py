@@ -153,23 +153,64 @@ def update_settings(payload: SettingsIn):
 
 @app.post("/api/chat")
 async def chat(payload: ChatIn):
-    key = os.getenv("OPENAI_API_KEY")
+    key = os.getenv("GEMINI_API_KEY")
     if not key:
-        raise HTTPException(503, "AI provider is not configured. Add OPENAI_API_KEY in Vercel Environment Variables.")
-    base = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+        raise HTTPException(503, "AI provider is not configured. Add GEMINI_API_KEY in Vercel Environment Variables.")
+
+    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
     settings = collection("settings").find_one({"_id": "clinic"}) or {}
     clinic = settings.get("clinic_name", "the dental clinic")
-    context = "You are a dental clinic receptionist for " + clinic + ". Be concise and polite. You may answer general administrative questions. Never diagnose, prescribe, claim a treatment is safe, or reveal patient records. For emergencies, advise contacting local emergency services or the clinic immediately; do not delay urgent care. You may collect a request, but never claim an appointment is booked or available because no live schedule verification has been completed. Ask for a name and phone only when needed to pass a request to staff."
+    context = (
+        "You are a multilingual AI receptionist for " + clinic + ", a dental clinic. "
+        "Reply in the same language the caller uses: English, Hindi, or Telugu. "
+        "Understand natural mixed-language messages and respond naturally in the dominant language. "
+        "Be concise, respectful, and helpful. You may answer general administrative questions about "
+        "clinic services, hours, location, and appointment procedures only when that information is "
+        "present in the clinic settings or conversation. Do not invent clinic details, prices, doctors, "
+        "or appointment availability. You may collect an appointment request, but never claim an "
+        "appointment is booked or confirmed because live schedule verification is not connected. "
+        "Never diagnose, prescribe medication, or claim a treatment is safe. Do not reveal patient "
+        "records or personal information. For severe symptoms or emergencies, advise the person to "
+        "seek urgent medical/dental care immediately and not to wait for a chatbot response."
+    )
+
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    request_body = {
+        "systemInstruction": {"parts": [{"text": context}]},
+        "contents": [{"role": "user", "parts": [{"text": payload.message}]}],
+        "generationConfig": {"temperature": 0.3, "maxOutputTokens": 700},
+    }
+
     try:
         async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.post(base + "/chat/completions", headers={"Authorization": "Bearer " + key}, json={"model": model, "messages": [{"role": "system", "content": context}, {"role": "user", "content": payload.message}], "temperature": 0.3})
-        response.raise_for_status()
-        reply = response.json()["choices"][0]["message"]["content"]
-    except Exception as exc:
-        raise HTTPException(502, "AI provider request failed: " + str(exc)[:180])
-    collection("calls").insert_one({"phone": None, "summary": payload.message[:240], "outcome": "Text test", "created_at": datetime.now(timezone.utc)})
+            response = await client.post(
+                url,
+                headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                json=request_body,
+            )
+        if response.is_error:
+            # Keep provider credentials and raw response details out of client-facing errors.
+            raise HTTPException(502, f"Gemini API returned HTTP {response.status_code}. Check the API key, model access, and quota.")
+        data = response.json()
+        parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+        reply = "".join(part.get("text", "") for part in parts if isinstance(part, dict)).strip()
+        if not reply:
+            raise HTTPException(502, "Gemini returned no text response. Try rephrasing the message.")
+    except HTTPException:
+        raise
+    except httpx.TimeoutException:
+        raise HTTPException(504, "Gemini request timed out. Please try again.")
+    except Exception:
+        raise HTTPException(502, "Gemini request failed. Check the API configuration and try again.")
+
+    collection("calls").insert_one({
+        "phone": None,
+        "summary": payload.message[:240],
+        "outcome": "Text chatbot",
+        "created_at": datetime.now(timezone.utc),
+    })
     return {"reply": reply, "model": model}
+
 
 @app.get("/api")
 def root():
