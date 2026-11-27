@@ -5,7 +5,7 @@ A Vercel-deployable clinic workspace with a responsive dashboard, FastAPI API, M
 ## Deploy to Vercel
 
 1. Import `Poisoned-hiroto/Dental-ai-agent` into Vercel and select the `main` branch.
-2. Set the project root to the repository root.
+2. Keep the project root at the repository root. Vercel detects the FastAPI entrypoint in `app.py`; the app serves `index.html` at `/` and exposes API routes under `/api`.
 3. Create a MongoDB Atlas database and database user. Configure network access according to Atlas guidance; do not leave an unrestricted network rule in production.
 4. Add the variables from `.env.example` in Vercel → Project → Settings → Environment Variables. Never put API keys in browser JavaScript or commit real secrets.
 5. Deploy. Test `/api/health`, then open the site.
@@ -28,4 +28,4 @@ The AI endpoint only handles text. It must not diagnose, prescribe, reveal patie
 
 ## Local preview
 
-Open `index.html` to preview the UI. API-backed pages require a Vercel deployment or a local FastAPI server configured with the same environment variables.
+Open `index.html` for a static UI preview. API-backed pages require a local FastAPI server with the environment variables configured or a Vercel deployment.
