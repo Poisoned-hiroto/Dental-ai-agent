@@ -1,0 +1,176 @@
+import os
+from datetime import datetime, timezone
+from typing import Optional
+from bson import ObjectId
+from pymongo import MongoClient
+from pymongo.errors import DuplicateKeyError
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+import httpx
+
+app = FastAPI(title="DentalCare AI API", version="1.0.0")
+app.add_middleware(CORSMiddleware, allow_origins=os.getenv("CORS_ORIGINS", "*").split(","), allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
+
+_client = None
+_db = None
+
+def db():
+    global _client, _db
+    uri = os.getenv("MONGODB_URI")
+    if not uri:
+        raise HTTPException(503, "Database is not configured. Add MONGODB_URI in Vercel Environment Variables.")
+    if _db is None:
+        _client = MongoClient(uri, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000)
+        _db = _client[os.getenv("MONGODB_DB", "dentalcare_ai")]
+    return _db
+
+def serialize(doc):
+    if not doc:
+        return doc
+    doc = dict(doc)
+    doc["id"] = str(doc.pop("_id"))
+    for k, v in list(doc.items()):
+        if isinstance(v, datetime):
+            doc[k] = v.isoformat()
+    return doc
+
+def collection(name):
+    return db()[name]
+
+class PatientIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    phone: str = Field(min_length=5, max_length=30)
+    email: Optional[str] = None
+    date_of_birth: Optional[str] = None
+
+class AppointmentIn(BaseModel):
+    patient_name: str = Field(min_length=2, max_length=120)
+    phone: Optional[str] = None
+    treatment: str = Field(min_length=2, max_length=120)
+    start_at: str
+    notes: Optional[str] = None
+
+class DoctorIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    specialty: Optional[str] = None
+    hours: Optional[str] = None
+
+class ChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=3000)
+
+class SettingsIn(BaseModel):
+    clinic_name: str = Field(min_length=2, max_length=120)
+    address: Optional[str] = None
+    opening_time: Optional[str] = None
+    closing_time: Optional[str] = None
+
+@app.get("/api/health")
+def health():
+    try:
+        db().command("ping")
+        return {"ok": True, "database": "connected"}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, "Database connection failed: " + str(exc)[:180])
+
+@app.get("/api/workspace")
+def workspace():
+    database = db()
+    return {
+        "patients": [serialize(x) for x in database.patients.find().sort("created_at", -1).limit(200)],
+        "appointments": [serialize(x) for x in database.appointments.find().sort("start_at", 1).limit(300)],
+        "doctors": [serialize(x) for x in database.doctors.find().sort("name", 1).limit(100)],
+        "calls": [serialize(x) for x in database.calls.find().sort("created_at", -1).limit(100)],
+        "settings": serialize(database.settings.find_one({"_id": "clinic"})) or {}
+    }
+
+@app.post("/api/patients")
+def create_patient(payload: PatientIn):
+    database = db()
+    phone = payload.phone.strip()
+    existing = database.patients.find_one({"phone": phone})
+    if existing:
+        raise HTTPException(409, "A patient with this phone number already exists. Verify their identity before creating another profile.")
+    count = database.patients.count_documents({})
+    record = payload.model_dump()
+    record.update({"patient_id": f"PT-{count + 1:06d}", "created_at": datetime.now(timezone.utc)})
+    result = database.patients.insert_one(record)
+    return serialize(database.patients.find_one({"_id": result.inserted_id}))
+
+@app.post("/api/appointments")
+def create_appointment(payload: AppointmentIn):
+    database = db()
+    try:
+        start = datetime.fromisoformat(payload.start_at.replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(400, "Provide a valid appointment date and time.")
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    # MVP default durations; production durations and doctor schedules must be configured per treatment.
+    duration = 60 if any(x in payload.treatment.lower() for x in ["root canal", "implant", "surgery"]) else 30
+    end = start.timestamp() + duration * 60
+    candidates = list(database.appointments.find({"status": {"$ne": "Cancelled"}}))
+    for item in candidates:
+        try:
+            other_start = datetime.fromisoformat(item["start_at"].replace("Z", "+00:00"))
+            if other_start.tzinfo is None:
+                other_start = other_start.replace(tzinfo=timezone.utc)
+            other_duration = int(item.get("duration_minutes", 30))
+            if start.timestamp() < other_start.timestamp() + other_duration * 60 and end > other_start.timestamp():
+                raise HTTPException(409, "This time overlaps an existing appointment. Choose another time.")
+        except KeyError:
+            continue
+    record = payload.model_dump()
+    record.update({"start_at": start.isoformat(), "duration_minutes": duration, "status": "Pending", "created_at": datetime.now(timezone.utc)})
+    result = database.appointments.insert_one(record)
+    return serialize(database.appointments.find_one({"_id": result.inserted_id}))
+
+@app.patch("/api/appointments/{appointment_id}")
+def update_appointment(appointment_id: str, payload: dict):
+    if payload.get("status") not in ["Pending", "Confirmed", "Cancelled"]:
+        raise HTTPException(400, "Unsupported appointment status.")
+    try:
+        oid = ObjectId(appointment_id)
+    except Exception:
+        raise HTTPException(400, "Invalid appointment ID.")
+    result = collection("appointments").find_one_and_update({"_id": oid}, {"$set": {"status": payload["status"], "updated_at": datetime.now(timezone.utc)}}, return_document=True)
+    if not result:
+        raise HTTPException(404, "Appointment not found.")
+    return serialize(result)
+
+@app.post("/api/doctors")
+def create_doctor(payload: DoctorIn):
+    result = collection("doctors").insert_one({**payload.model_dump(), "status": "Available", "created_at": datetime.now(timezone.utc)})
+    return serialize(collection("doctors").find_one({"_id": result.inserted_id}))
+
+@app.put("/api/settings")
+def update_settings(payload: SettingsIn):
+    record = payload.model_dump()
+    collection("settings").update_one({"_id": "clinic"}, {"$set": {**record, "updated_at": datetime.now(timezone.utc)}}, upsert=True)
+    return {"ok": True}
+
+@app.post("/api/chat")
+async def chat(payload: ChatIn):
+    key = os.getenv("OPENAI_API_KEY")
+    if not key:
+        raise HTTPException(503, "AI provider is not configured. Add OPENAI_API_KEY in Vercel Environment Variables.")
+    base = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    settings = collection("settings").find_one({"_id": "clinic"}) or {}
+    clinic = settings.get("clinic_name", "the dental clinic")
+    context = "You are a dental clinic receptionist for " + clinic + ". Be concise and polite. You may answer general administrative questions. Never diagnose, prescribe, claim a treatment is safe, or reveal patient records. For emergencies, advise contacting local emergency services or the clinic immediately; do not delay urgent care. You may collect a request, but never claim an appointment is booked or available because no live schedule verification has been completed. Ask for a name and phone only when needed to pass a request to staff."
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            response = await client.post(base + "/chat/completions", headers={"Authorization": "Bearer " + key}, json={"model": model, "messages": [{"role": "system", "content": context}, {"role": "user", "content": payload.message}], "temperature": 0.3})
+        response.raise_for_status()
+        reply = response.json()["choices"][0]["message"]["content"]
+    except Exception as exc:
+        raise HTTPException(502, "AI provider request failed: " + str(exc)[:180])
+    collection("calls").insert_one({"phone": None, "summary": payload.message[:240], "outcome": "Text test", "created_at": datetime.now(timezone.utc)})
+    return {"reply": reply, "model": model}
+
+@app.get("/api")
+def root():
+    return {"service": "DentalCare AI API", "docs": "/docs", "health": "/api/health"}
