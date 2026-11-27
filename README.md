@@ -1,12 +1,11 @@
 # DentalCare AI
 
-AI receptionist and clinic operations dashboard for dental practices.
+Responsive dental clinic workspace prototype with an appointment request flow, doctor availability overview, AI receptionist demo panel and clinic activity dashboard.
 
-## Development
+## Run locally
 
-```bash
-npm install
-npm run dev
-```
+Open `index.html` in a browser. No build step or API key is required.
 
-This repository contains the frontend product prototype. Live telephony, production AI, authentication and database integrations must be configured before handling real patient data.
+## Important
+
+This is a frontend demonstration with sample data. It does not place phone calls, run a live AI model, authenticate clinic staff, verify patient identity, check a real appointment database, or store patient records. Connect and secure the backend, database, AI and telephony providers before using it with a real clinic. Do not enter real patient information into this demo.
