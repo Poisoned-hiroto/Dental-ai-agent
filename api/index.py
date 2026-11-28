@@ -159,7 +159,7 @@ async def chat(payload: ChatIn):
     if not key:
         raise HTTPException(503, "AI provider is not configured. Add GEMINI_API_KEY in Vercel Environment Variables.")
 
-    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     settings = collection("settings").find_one({"_id": "clinic"}) or {}
     clinic = settings.get("clinic_name", "the dental clinic")
     context = (
