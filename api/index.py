@@ -131,16 +131,56 @@ def create_appointment(payload: AppointmentIn):
 
 @app.patch("/api/appointments/{appointment_id}")
 def update_appointment(appointment_id: str, payload: dict):
-    if payload.get("status") not in ["Pending", "Confirmed", "Cancelled"]:
+    status = payload.get("status")
+    if status not in ["Pending", "Confirmed", "Cancelled"]:
         raise HTTPException(400, "Unsupported appointment status.")
     try:
         oid = ObjectId(appointment_id)
     except Exception:
         raise HTTPException(400, "Invalid appointment ID.")
-    result = collection("appointments").find_one_and_update({"_id": oid}, {"$set": {"status": payload["status"], "updated_at": datetime.now(timezone.utc)}}, return_document=True)
-    if not result:
+
+    appointments = collection("appointments")
+    appointment = appointments.find_one({"_id": oid})
+    if not appointment:
         raise HTTPException(404, "Appointment not found.")
-    return serialize(result)
+
+    patient = None
+    if status == "Confirmed":
+        phone = str(appointment.get("phone") or "").strip()
+        if not phone:
+            raise HTTPException(400, "Add the patient phone number to this appointment before confirming it. The patient profile is matched using the phone number.")
+        patients = collection("patients")
+        patient = patients.find_one({"phone": phone})
+        if not patient:
+            patient_count = patients.count_documents({})
+            patient_record = {
+                "name": appointment.get("patient_name", "Patient"),
+                "phone": phone,
+                "email": None,
+                "date_of_birth": None,
+                "patient_id": f"PT-{patient_count + 1:06d}",
+                "created_at": datetime.now(timezone.utc),
+                "source": "appointment_confirmation",
+            }
+            inserted = patients.insert_one(patient_record)
+            patient = patients.find_one({"_id": inserted.inserted_id})
+
+        appointments.update_one(
+            {"_id": oid},
+            {"$set": {
+                "status": status,
+                "patient_ref": str(patient["_id"]),
+                "patient_id": patient.get("patient_id"),
+                "updated_at": datetime.now(timezone.utc),
+            }},
+        )
+    else:
+        appointments.update_one(
+            {"_id": oid},
+            {"$set": {"status": status, "updated_at": datetime.now(timezone.utc)}},
+        )
+
+    return serialize(appointments.find_one({"_id": oid}))
 
 @app.post("/api/doctors")
 def create_doctor(payload: DoctorIn):
