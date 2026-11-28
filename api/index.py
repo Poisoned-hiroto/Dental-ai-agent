@@ -1,11 +1,14 @@
 import os
 import secrets
+import hmac
+import hashlib
+import time
 from datetime import datetime, timezone
 from typing import Optional
 from bson import ObjectId
 from pymongo import MongoClient
 from pymongo.errors import DuplicateKeyError
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import httpx
@@ -38,6 +41,75 @@ def serialize(doc):
 
 def collection(name):
     return db()[name]
+
+class AdminLoginIn(BaseModel):
+    passkey: str = Field(min_length=1, max_length=256)
+
+ADMIN_COOKIE = "dental_admin_session"
+ADMIN_SESSION_SECONDS = 8 * 60 * 60
+
+def _admin_secret():
+    secret = os.getenv("ADMIN_SESSION_SECRET")
+    if not secret or len(secret) < 32:
+        raise HTTPException(503, "Admin authentication is not configured. Add a strong ADMIN_SESSION_SECRET in Vercel.")
+    return secret
+
+def _make_admin_session():
+    expires = int(time.time()) + ADMIN_SESSION_SECONDS
+    payload = f"{expires}.{secrets.token_urlsafe(24)}"
+    signature = hmac.new(_admin_secret().encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{signature}"
+
+def is_admin_request(request: Request) -> bool:
+    token = request.cookies.get(ADMIN_COOKIE, "")
+    parts = token.split(".")
+    if len(parts) != 3:
+        return False
+    expires_text, nonce, signature = parts
+    try:
+        expires = int(expires_text)
+    except ValueError:
+        return False
+    if expires <= int(time.time()):
+        return False
+    secret = os.getenv("ADMIN_SESSION_SECRET")
+    if not secret or len(secret) < 32:
+        return False
+    payload = f"{expires_text}.{nonce}"
+    expected = hmac.new(secret.encode(), payload.encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(signature, expected)
+
+def require_admin(request: Request):
+    if not is_admin_request(request):
+        raise HTTPException(401, "Admin login required. Please sign in again.")
+
+@app.post("/api/admin/login")
+def admin_login(payload: AdminLoginIn, request: Request, response: Response):
+    expected = os.getenv("ADMIN_PASSKEY")
+    if not expected:
+        raise HTTPException(503, "Admin login is not configured. Add ADMIN_PASSKEY in Vercel.")
+    if not hmac.compare_digest(payload.passkey, expected):
+        raise HTTPException(401, "Incorrect admin passkey.")
+    token = _make_admin_session()
+    response.set_cookie(
+        key=ADMIN_COOKIE,
+        value=token,
+        max_age=ADMIN_SESSION_SECONDS,
+        httponly=True,
+        secure=True,
+        samesite="strict",
+        path="/",
+    )
+    return {"ok": True, "expires_in": ADMIN_SESSION_SECONDS}
+
+@app.post("/api/admin/logout")
+def admin_logout(response: Response):
+    response.delete_cookie(key=ADMIN_COOKIE, path="/", secure=True, httponly=True, samesite="strict")
+    return {"ok": True}
+
+@app.get("/api/admin/session")
+def admin_session(request: Request):
+    return {"authenticated": is_admin_request(request)}
 
 class PatientIn(BaseModel):
     name: str = Field(min_length=2, max_length=120)
@@ -78,7 +150,8 @@ def health():
         raise HTTPException(503, "Database connection failed: " + str(exc)[:180])
 
 @app.get("/api/workspace")
-def workspace():
+def workspace(request: Request):
+    require_admin(request)
     database = db()
     return {
         "patients": [serialize(x) for x in database.patients.find().sort("created_at", -1).limit(200)],
@@ -89,7 +162,8 @@ def workspace():
     }
 
 @app.post("/api/patients")
-def create_patient(payload: PatientIn):
+def create_patient(payload: PatientIn, request: Request):
+    require_admin(request)
     database = db()
     phone = payload.phone.strip()
     existing = database.patients.find_one({"phone": phone})
@@ -130,7 +204,8 @@ def create_appointment(payload: AppointmentIn):
     return serialize(database.appointments.find_one({"_id": result.inserted_id}))
 
 @app.patch("/api/appointments/{appointment_id}")
-def update_appointment(appointment_id: str, payload: dict):
+def update_appointment(appointment_id: str, payload: dict, request: Request):
+    require_admin(request)
     status = payload.get("status")
     if status not in ["Pending", "Confirmed", "Cancelled"]:
         raise HTTPException(400, "Unsupported appointment status.")
@@ -187,12 +262,14 @@ def update_appointment(appointment_id: str, payload: dict):
     return serialize(appointments.find_one({"_id": oid}))
 
 @app.post("/api/doctors")
-def create_doctor(payload: DoctorIn):
+def create_doctor(payload: DoctorIn, request: Request):
+    require_admin(request)
     result = collection("doctors").insert_one({**payload.model_dump(), "status": "Available", "created_at": datetime.now(timezone.utc)})
     return serialize(collection("doctors").find_one({"_id": result.inserted_id}))
 
 @app.put("/api/settings")
-def update_settings(payload: SettingsIn):
+def update_settings(payload: SettingsIn, request: Request):
+    require_admin(request)
     record = payload.model_dump()
     collection("settings").update_one({"_id": "clinic"}, {"$set": {**record, "updated_at": datetime.now(timezone.utc)}}, upsert=True)
     return {"ok": True}
