@@ -9,6 +9,8 @@ from bson import ObjectId
 from pymongo import MongoClient
 from pymongo.errors import DuplicateKeyError
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, RedirectResponse
+from pathlib import Path
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 import httpx
@@ -348,3 +350,22 @@ async def chat(payload: ChatIn):
 @app.get("/api")
 def root():
     return {"service": "DentalCare AI API", "docs": "/docs", "health": "/api/health"}
+
+
+# Vercel runs api/index.py as the FastAPI entrypoint. Keep website page
+# routes here so / and /admin are registered in the deployed application.
+ROOT = Path(__file__).resolve().parent.parent
+
+@app.get("/", include_in_schema=False)
+def serve_public_site():
+    return FileResponse(ROOT / "index.html")
+
+@app.get("/admin", include_in_schema=False)
+def admin_login_page():
+    return FileResponse(ROOT / "admin-login.html")
+
+@app.get("/admin/dashboard", include_in_schema=False)
+def admin_dashboard(request: Request):
+    if not is_admin_request(request):
+        return RedirectResponse(url="/admin", status_code=303)
+    return FileResponse(ROOT / "admin-dashboard.html")
