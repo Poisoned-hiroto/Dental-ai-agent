@@ -47,7 +47,7 @@ class PatientIn(BaseModel):
 
 class AppointmentIn(BaseModel):
     patient_name: str = Field(min_length=2, max_length=120)
-    phone: Optional[str] = None
+    phone: str = Field(min_length=5, max_length=30)
     treatment: str = Field(min_length=2, max_length=120)
     start_at: str
     notes: Optional[str] = None
@@ -161,9 +161,13 @@ def update_appointment(appointment_id: str, payload: dict):
                 "patient_id": f"PT-{patient_count + 1:06d}",
                 "created_at": datetime.now(timezone.utc),
                 "source": "appointment_confirmation",
+                "appointment_ids": [str(oid)],
             }
             inserted = patients.insert_one(patient_record)
             patient = patients.find_one({"_id": inserted.inserted_id})
+        else:
+            patients.update_one({"_id": patient["_id"]}, {"$addToSet": {"appointment_ids": str(oid)}})
+            patient = patients.find_one({"_id": patient["_id"]})
 
         appointments.update_one(
             {"_id": oid},
