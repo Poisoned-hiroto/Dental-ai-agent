@@ -313,6 +313,23 @@ def _admin_read_context(message: str):
     return context
 
 
+@app.get("/api/public/doctors")
+def public_doctors():
+    """Expose only the public doctor directory and manually maintained availability status."""
+    rows = list(collection("doctors").find(
+        {"status": "Available"},
+        {"name": 1, "specialty": 1, "status": 1}
+    ).sort("name", 1).limit(50))
+    return {
+        "available_count": len(rows),
+        "doctors": [
+            {"name": row.get("name", "Clinic doctor"), "specialty": row.get("specialty") or "General dentistry", "status": "Available"}
+            for row in rows
+        ],
+        "availability_basis": "Doctor status maintained by clinic staff; not live appointment-slot availability."
+    }
+
+
 @app.post("/api/chat")
 async def chat(payload: ChatIn, request: Request):
     key = os.getenv("GEMINI_API_KEY")
@@ -338,14 +355,20 @@ async def chat(payload: ChatIn, request: Request):
             + json.dumps(admin_data, default=str, ensure_ascii=False)
         )
     else:
+        public_data = {}
+        if any(term in payload.message.lower() for term in ["doctor", "doctors", "dentist", "dentists", "available", "availability", "who is working"]):
+            public_data = public_doctors()
         context = (
             "You are a multilingual public AI receptionist for " + clinic + ", a dental clinic. "
             "Reply in the same language the visitor uses: English, Hindi, or Telugu. "
             "Be concise, respectful, and helpful. Answer general clinic questions only when supported by "
-            "clinic settings or conversation. Do not invent clinic details, prices, doctors, or availability. "
+            "clinic settings or the supplied PUBLIC CLINIC DATA. Do not invent clinic details, prices, "
+            "doctors, or availability. When asked about available doctors, use the exact count and names "
+            "from PUBLIC CLINIC DATA and explain that status is maintained by clinic staff, not live slot availability. "
             "You may collect an appointment request, but never claim it is booked or confirmed. "
             "Never reveal patient records or personal information. Never diagnose or prescribe medication. "
-            "For emergencies, advise urgent professional care."
+            "For emergencies, advise urgent professional care.\\nPUBLIC CLINIC DATA:\\n"
+            + json.dumps(public_data, default=str, ensure_ascii=False)
         )
 
     prefix = "admin:" if admin_mode else "public:"
