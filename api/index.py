@@ -137,11 +137,21 @@ class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=3000)
     conversation_id: Optional[str] = Field(default=None, max_length=100)
 
+class TreatmentIn(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    price: float = Field(ge=0, le=10000000)
+    duration_minutes: int = Field(default=30, ge=10, le=480)
+    active: bool = True
+
 class SettingsIn(BaseModel):
     clinic_name: str = Field(min_length=2, max_length=120)
     address: Optional[str] = None
     opening_time: Optional[str] = None
     closing_time: Optional[str] = None
+    upi_id: Optional[str] = Field(default=None, max_length=120)
+    payee_name: Optional[str] = Field(default=None, max_length=120)
+    payment_timing: Optional[str] = Field(default="post", pattern="^(pre|post)$")
+    treatments: list[TreatmentIn] = Field(default_factory=list, max_length=100)
 
 @app.get("/api/health")
 def health():
@@ -188,8 +198,13 @@ def create_appointment(payload: AppointmentIn):
         raise HTTPException(400, "Provide a valid appointment date and time.")
     if start.tzinfo is None:
         start = start.replace(tzinfo=timezone.utc)
-    # MVP default durations; production durations and doctor schedules must be configured per treatment.
-    duration = 60 if any(x in payload.treatment.lower() for x in ["root canal", "implant", "surgery"]) else 30
+    # Use clinic-configured treatment duration and price when a catalogue exists.
+    settings = collection("settings").find_one({"_id": "clinic"}) or {}
+    configured = [item for item in settings.get("treatments", []) if item.get("active", True)]
+    selected = next((item for item in configured if str(item.get("name", "")).casefold() == payload.treatment.strip().casefold()), None)
+    if configured and not selected:
+        raise HTTPException(400, "Please choose a treatment currently offered by the clinic.")
+    duration = int(selected.get("duration_minutes", 30)) if selected else (60 if any(x in payload.treatment.lower() for x in ["root canal", "implant", "surgery"]) else 30)
     end = start.timestamp() + duration * 60
     candidates = list(database.appointments.find({"status": {"$ne": "Cancelled"}}))
     for item in candidates:
@@ -203,7 +218,9 @@ def create_appointment(payload: AppointmentIn):
         except KeyError:
             continue
     record = payload.model_dump()
-    record.update({"start_at": start.isoformat(), "duration_minutes": duration, "status": "Pending", "created_at": datetime.now(timezone.utc)})
+    if selected:
+        record["amount"] = float(selected.get("price", 0))
+    record.update({"start_at": start.isoformat(), "duration_minutes": duration, "status": "Pending", "payment_status": "Unpaid", "created_at": datetime.now(timezone.utc)})
     result = database.appointments.insert_one(record)
     return serialize(database.appointments.find_one({"_id": result.inserted_id}))
 
@@ -275,8 +292,31 @@ def create_doctor(payload: DoctorIn, request: Request):
 def update_settings(payload: SettingsIn, request: Request):
     require_admin(request)
     record = payload.model_dump()
+    # Normalize treatment names and prevent duplicates before saving clinic configuration.
+    normalized = []
+    seen = set()
+    for item in record.get("treatments", []):
+        item["name"] = item["name"].strip()
+        key = item["name"].casefold()
+        if key in seen:
+            raise HTTPException(400, "Treatment names must be unique.")
+        seen.add(key)
+        normalized.append(item)
+    record["treatments"] = normalized
+    record["upi_id"] = (record.get("upi_id") or "").strip()
+    record["payee_name"] = (record.get("payee_name") or "").strip()
     collection("settings").update_one({"_id": "clinic"}, {"$set": {**record, "updated_at": datetime.now(timezone.utc)}}, upsert=True)
     return {"ok": True}
+
+@app.get("/api/public/treatments")
+def public_treatments():
+    settings = collection("settings").find_one({"_id": "clinic"}) or {}
+    treatments = settings.get("treatments", [])
+    return {"treatments": [
+        {"name": item.get("name"), "price": item.get("price", 0),
+         "duration_minutes": item.get("duration_minutes", 30)}
+        for item in treatments if item.get("active", True) and item.get("name")
+    ]}
 
 def _admin_read_context(message: str):
     """Return only the minimum clinic records relevant to an authenticated admin query."""
