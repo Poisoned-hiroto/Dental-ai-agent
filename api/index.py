@@ -339,7 +339,7 @@ async def chat(payload: ChatIn, request: Request):
     model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     settings = collection("settings").find_one({"_id": "clinic"}) or {}
     clinic = settings.get("clinic_name", "the dental clinic")
-    admin_mode = is_admin_request(request)
+    admin_mode = is_admin_request(request) and request.headers.get("X-Chat-Mode", "").lower() != "public"
     if admin_mode:
         admin_data = _admin_read_context(payload.message)
         context = (
