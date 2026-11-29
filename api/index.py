@@ -143,6 +143,17 @@ class TreatmentIn(BaseModel):
     duration_minutes: int = Field(default=30, ge=10, le=480)
     active: bool = True
 
+DEFAULT_TREATMENTS = [
+    {"name": "Dental Consultation", "price": 300, "duration_minutes": 20, "active": True},
+    {"name": "Dental Cleaning / Scaling", "price": 800, "duration_minutes": 30, "active": True},
+    {"name": "Tooth Filling", "price": 1000, "duration_minutes": 30, "active": True},
+    {"name": "Root Canal Treatment", "price": 4000, "duration_minutes": 60, "active": True},
+    {"name": "Tooth Extraction", "price": 1500, "duration_minutes": 30, "active": True},
+    {"name": "Teeth Whitening", "price": 5000, "duration_minutes": 60, "active": True},
+    {"name": "Dental Crown", "price": 5000, "duration_minutes": 45, "active": True},
+    {"name": "Dental Implant", "price": 25000, "duration_minutes": 90, "active": True},
+]
+
 class SettingsIn(BaseModel):
     clinic_name: str = Field(min_length=2, max_length=120)
     address: Optional[str] = None
@@ -311,7 +322,7 @@ def update_settings(payload: SettingsIn, request: Request):
 @app.get("/api/public/treatments")
 def public_treatments():
     settings = collection("settings").find_one({"_id": "clinic"}) or {}
-    treatments = settings.get("treatments", [])
+    treatments = settings.get("treatments") or DEFAULT_TREATMENTS
     return {"treatments": [
         {"name": item.get("name"), "price": item.get("price", 0),
          "duration_minutes": item.get("duration_minutes", 30)}
