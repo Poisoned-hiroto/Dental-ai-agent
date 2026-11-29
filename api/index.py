@@ -283,15 +283,22 @@ def _admin_read_context(message: str):
     text = message.lower()
     database = db()
     context = {"role": "authenticated clinic administrator", "read_only": True}
+    overview_request = any(term in text for term in [
+        "admin data", "admin dataset", "all data", "full data", "workspace data",
+        "clinic data", "data overview", "show everything", "all records", "database overview"
+    ])
+    wants_patients = overview_request or any(word in text for word in ["patient", "patients", "client", "clients"])
+    wants_appointments = overview_request or any(word in text for word in ["appointment", "appointments", "booking", "bookings", "schedule", "scheduled"])
+    wants_doctors = overview_request or any(word in text for word in ["doctor", "doctors", "dentist", "dentists", "staff"])
 
-    if any(word in text for word in ["patient", "patients", "client", "clients"]):
+    if wants_patients:
         query = {}
         projection = {"name": 1, "patient_id": 1, "phone": 1, "email": 1, "created_at": 1}
         rows = list(database.patients.find(query, projection).sort("created_at", -1).limit(50))
         context["patient_count"] = database.patients.count_documents(query)
         context["patients"] = [serialize(row) for row in rows]
 
-    if any(word in text for word in ["appointment", "appointments", "booking", "bookings", "schedule", "scheduled"]):
+    if wants_appointments:
         rows = list(database.appointments.find({}, {
             "patient_name": 1, "phone": 1, "treatment": 1, "start_at": 1,
             "status": 1, "duration_minutes": 1
@@ -304,12 +311,12 @@ def _admin_read_context(message: str):
         }
         context["appointments"] = [serialize(row) for row in rows]
 
-    if any(word in text for word in ["doctor", "doctors", "dentist", "dentists", "staff"]):
+    if wants_doctors:
         rows = list(database.doctors.find({}, {"name": 1, "specialty": 1, "hours": 1, "status": 1}).sort("name", 1).limit(50))
         context["doctors"] = [serialize(row) for row in rows]
 
     if not any(key in context for key in ["patients", "appointments", "doctors"]):
-        context["available_data"] = "Ask about patients, appointments, or doctors to retrieve clinic workspace data."
+        context["available_data"] = "Ask for the admin dataset overview, patient records, appointments, or doctors."
     return context
 
 
