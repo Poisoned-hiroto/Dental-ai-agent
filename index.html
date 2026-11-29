@@ -41,7 +41,7 @@ document.getElementById('patientChatForm').addEventListener('submit',async event
   addChatMessage(message,'user');chatInput.value='';chatSend.disabled=true;chatSend.textContent='…';
   const pending=addChatMessage('Thinking…','assistant');
   try{
-    const response=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message,conversation_id:patientConversationId})});
+    const response=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Chat-Mode':'public'},body:JSON.stringify({message,conversation_id:patientConversationId})});
     const data=await response.json().catch(()=>({}));
     if(!response.ok)throw new Error(data.detail||'The AI receptionist is temporarily unavailable.');
     patientConversationId=data.conversation_id||patientConversationId;pending.textContent=data.reply||'I could not generate a response. Please try again.';
