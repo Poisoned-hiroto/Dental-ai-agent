@@ -211,7 +211,7 @@ def create_appointment(payload: AppointmentIn):
         start = start.replace(tzinfo=timezone.utc)
     # Use clinic-configured treatment duration and price when a catalogue exists.
     settings = collection("settings").find_one({"_id": "clinic"}) or {}
-    configured = [item for item in settings.get("treatments", []) if item.get("active", True)]
+    configured = [item for item in (settings.get("treatments") or DEFAULT_TREATMENTS) if item.get("active", True)]
     selected = next((item for item in configured if str(item.get("name", "")).casefold() == payload.treatment.strip().casefold()), None)
     if configured and not selected:
         raise HTTPException(400, "Please choose a treatment currently offered by the clinic.")
