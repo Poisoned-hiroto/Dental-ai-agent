@@ -286,11 +286,6 @@ def _admin_read_context(message: str):
 
     if any(word in text for word in ["patient", "patients", "client", "clients"]):
         query = {}
-        name_match = re.search(r"(?:patient|about|for)\s+([a-z][a-z .'-]{1,60})", text)
-        if name_match and not any(term in text for term in ["all patients", "every patient", "patient list", "patients list"]):
-            candidate = name_match.group(1).strip(" .'-")
-            if candidate and candidate not in {"details", "records", "information", "list"}:
-                query = {"name": {"$regex": re.escape(candidate), "$options": "i"}}
         projection = {"name": 1, "patient_id": 1, "phone": 1, "email": 1, "created_at": 1}
         rows = list(database.patients.find(query, projection).sort("created_at", -1).limit(50))
         context["patient_count"] = database.patients.count_documents(query)
@@ -353,8 +348,11 @@ async def chat(payload: ChatIn, request: Request):
             "For emergencies, advise urgent professional care."
         )
 
+    prefix = "admin:" if admin_mode else "public:"
     raw_conversation_id = payload.conversation_id or secrets.token_urlsafe(24)
-    conversation_id = ("admin:" if admin_mode else "public:") + raw_conversation_id
+    if raw_conversation_id.startswith(prefix):
+        raw_conversation_id = raw_conversation_id[len(prefix):]
+    conversation_id = prefix + raw_conversation_id
     conversation = collection("conversations").find_one({"_id": conversation_id}) or {}
     history = conversation.get("messages", [])[-12:]
     contents = history + [{"role": "user", "parts": [{"text": payload.message}]}]
