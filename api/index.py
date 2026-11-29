@@ -22,6 +22,8 @@ app.add_middleware(CORSMiddleware, allow_origins=os.getenv("CORS_ORIGINS", "*").
 
 _client = None
 _db = None
+_tenant_initialized = False
+DEFAULT_CLINIC_ID = "default"
 
 def db():
     global _client, _db
@@ -31,7 +33,33 @@ def db():
     if _db is None:
         _client = MongoClient(uri, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000)
         _db = _client[os.getenv("MONGODB_DB", "dentalcare_ai")]
+    _ensure_tenant_foundation(_db)
     return _db
+
+def _ensure_tenant_foundation(database):
+    """Assign legacy records to the original clinic before additional tenants are provisioned."""
+    global _tenant_initialized
+    if _tenant_initialized:
+        return
+    database.clinics.update_one(
+        {"_id": DEFAULT_CLINIC_ID},
+        {"$setOnInsert": {
+            "clinic_id": DEFAULT_CLINIC_ID,
+            "slug": DEFAULT_CLINIC_ID,
+            "name": "BrightSmile Dental",
+            "status": "active",
+            "created_at": datetime.now(timezone.utc),
+        }},
+        upsert=True,
+    )
+    for name in ("patients", "appointments", "doctors", "calls", "settings", "conversations"):
+        database[name].update_many(
+            {"clinic_id": {"$exists": False}},
+            {"$set": {"clinic_id": DEFAULT_CLINIC_ID}},
+        )
+        database[name].create_index([("clinic_id", 1)])
+    database.clinics.create_index("slug", unique=True)
+    _tenant_initialized = True
 
 def serialize(doc):
     if not doc:
@@ -196,7 +224,7 @@ def create_patient(payload: PatientIn, request: Request):
         raise HTTPException(409, "A patient with this phone number already exists. Verify their identity before creating another profile.")
     count = database.patients.count_documents({})
     record = payload.model_dump()
-    record.update({"patient_id": f"PT-{count + 1:06d}", "created_at": datetime.now(timezone.utc)})
+    record.update({"clinic_id": DEFAULT_CLINIC_ID, "patient_id": f"PT-{count + 1:06d}", "created_at": datetime.now(timezone.utc)})
     result = database.patients.insert_one(record)
     return serialize(database.patients.find_one({"_id": result.inserted_id}))
 
@@ -231,7 +259,7 @@ def create_appointment(payload: AppointmentIn):
     record = payload.model_dump()
     if selected:
         record["amount"] = float(selected.get("price", 0))
-    record.update({"start_at": start.isoformat(), "duration_minutes": duration, "status": "Pending", "payment_status": "Unpaid", "created_at": datetime.now(timezone.utc)})
+    record.update({"clinic_id": DEFAULT_CLINIC_ID, "start_at": start.isoformat(), "duration_minutes": duration, "status": "Pending", "payment_status": "Unpaid", "created_at": datetime.now(timezone.utc)})
     result = database.appointments.insert_one(record)
     return serialize(database.appointments.find_one({"_id": result.inserted_id}))
 
@@ -261,6 +289,7 @@ def update_appointment(appointment_id: str, payload: dict, request: Request):
         if not patient:
             patient_count = patients.count_documents({})
             patient_record = {
+                "clinic_id": DEFAULT_CLINIC_ID,
                 "name": appointment.get("patient_name", "Patient"),
                 "phone": phone,
                 "email": None,
@@ -296,7 +325,7 @@ def update_appointment(appointment_id: str, payload: dict, request: Request):
 @app.post("/api/doctors")
 def create_doctor(payload: DoctorIn, request: Request):
     require_admin(request)
-    result = collection("doctors").insert_one({**payload.model_dump(), "status": "Available", "created_at": datetime.now(timezone.utc)})
+    result = collection("doctors").insert_one({**payload.model_dump(), "clinic_id": DEFAULT_CLINIC_ID, "status": "Available", "created_at": datetime.now(timezone.utc)})
     return serialize(collection("doctors").find_one({"_id": result.inserted_id}))
 
 @app.put("/api/settings")
@@ -316,6 +345,7 @@ def update_settings(payload: SettingsIn, request: Request):
     record["treatments"] = normalized
     record["upi_id"] = (record.get("upi_id") or "").strip()
     record["payee_name"] = (record.get("payee_name") or "").strip()
+    record["clinic_id"] = DEFAULT_CLINIC_ID
     collection("settings").update_one({"_id": "clinic"}, {"$set": {**record, "updated_at": datetime.now(timezone.utc)}}, upsert=True)
     return {"ok": True}
 
@@ -469,10 +499,11 @@ async def chat(payload: ChatIn, request: Request):
     updated_history = contents + [{"role": "model", "parts": [{"text": reply}]}]
     collection("conversations").update_one(
         {"_id": conversation_id},
-        {"$set": {"messages": updated_history[-12:], "updated_at": datetime.now(timezone.utc)}},
+        {"$set": {"clinic_id": DEFAULT_CLINIC_ID, "messages": updated_history[-12:], "updated_at": datetime.now(timezone.utc)}},
         upsert=True,
     )
     collection("calls").insert_one({
+        "clinic_id": DEFAULT_CLINIC_ID,
         "phone": None,
         "summary": payload.message[:240],
         "outcome": "Text chatbot",
