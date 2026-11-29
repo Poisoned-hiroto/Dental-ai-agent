@@ -3,6 +3,8 @@ import secrets
 import hmac
 import hashlib
 import time
+import json
+import re
 from datetime import datetime, timezone
 from typing import Optional
 from bson import ObjectId
@@ -276,8 +278,48 @@ def update_settings(payload: SettingsIn, request: Request):
     collection("settings").update_one({"_id": "clinic"}, {"$set": {**record, "updated_at": datetime.now(timezone.utc)}}, upsert=True)
     return {"ok": True}
 
+def _admin_read_context(message: str):
+    """Return only the minimum clinic records relevant to an authenticated admin query."""
+    text = message.lower()
+    database = db()
+    context = {"role": "authenticated clinic administrator", "read_only": True}
+
+    if any(word in text for word in ["patient", "patients", "client", "clients"]):
+        query = {}
+        name_match = re.search(r"(?:patient|about|for)\\s+([a-z][a-z .'-]{1,60})", text)
+        if name_match and not any(term in text for term in ["all patients", "every patient", "patient list", "patients list"]):
+            candidate = name_match.group(1).strip(" .'-")
+            if candidate and candidate not in {"details", "records", "information", "list"}:
+                query = {"name": {"$regex": re.escape(candidate), "$options": "i"}}
+        projection = {"name": 1, "patient_id": 1, "phone": 1, "email": 1, "created_at": 1}
+        rows = list(database.patients.find(query, projection).sort("created_at", -1).limit(50))
+        context["patient_count"] = database.patients.count_documents(query)
+        context["patients"] = [serialize(row) for row in rows]
+
+    if any(word in text for word in ["appointment", "appointments", "booking", "bookings", "schedule", "scheduled"]):
+        rows = list(database.appointments.find({}, {
+            "patient_name": 1, "phone": 1, "treatment": 1, "start_at": 1,
+            "status": 1, "duration_minutes": 1
+        }).sort("start_at", 1).limit(100))
+        context["appointment_counts"] = {
+            "total": database.appointments.count_documents({}),
+            "pending": database.appointments.count_documents({"status": "Pending"}),
+            "confirmed": database.appointments.count_documents({"status": "Confirmed"}),
+            "cancelled": database.appointments.count_documents({"status": "Cancelled"}),
+        }
+        context["appointments"] = [serialize(row) for row in rows]
+
+    if any(word in text for word in ["doctor", "doctors", "dentist", "dentists", "staff"]):
+        rows = list(database.doctors.find({}, {"name": 1, "specialty": 1, "hours": 1, "status": 1}).sort("name", 1).limit(50))
+        context["doctors"] = [serialize(row) for row in rows]
+
+    if not any(key in context for key in ["patients", "appointments", "doctors"]):
+        context["available_data"] = "Ask about patients, appointments, or doctors to retrieve clinic workspace data."
+    return context
+
+
 @app.post("/api/chat")
-async def chat(payload: ChatIn):
+async def chat(payload: ChatIn, request: Request):
     key = os.getenv("GEMINI_API_KEY")
     if not key:
         raise HTTPException(503, "AI provider is not configured. Add GEMINI_API_KEY in Vercel Environment Variables.")
@@ -285,19 +327,31 @@ async def chat(payload: ChatIn):
     model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     settings = collection("settings").find_one({"_id": "clinic"}) or {}
     clinic = settings.get("clinic_name", "the dental clinic")
-    context = (
-        "You are a multilingual AI receptionist for " + clinic + ", a dental clinic. "
-        "Reply in the same language the caller uses: English, Hindi, or Telugu. "
-        "Understand natural mixed-language messages and respond naturally in the dominant language. "
-        "Be concise, respectful, and helpful. You may answer general administrative questions about "
-        "clinic services, hours, location, and appointment procedures only when that information is "
-        "present in the clinic settings or conversation. Do not invent clinic details, prices, doctors, "
-        "or appointment availability. You may collect an appointment request, but never claim an "
-        "appointment is booked or confirmed because live schedule verification is not connected. "
-        "Never diagnose, prescribe medication, or claim a treatment is safe. Do not reveal patient "
-        "records or personal information. For severe symptoms or emergencies, advise the person to "
-        "seek urgent medical/dental care immediately and not to wait for a chatbot response."
-    )
+    admin_mode = is_admin_request(request)
+    if admin_mode:
+        admin_data = _admin_read_context(payload.message)
+        context = (
+            "You are the private administrative assistant for " + clinic + ". "
+            "The server has verified the administrator's signed session cookie. "
+            "Reply in the same language the administrator uses: English, Hindi, or Telugu. "
+            "Use ONLY the supplied ADMIN DATA JSON to answer questions about clinic records. "
+            "Be concise, accurate, and never invent or infer missing patient or appointment details. "
+            "This assistant is READ-ONLY: do not claim to confirm, cancel, create, or reschedule anything. "
+            "If asked to change a record, explain that this action is not enabled in this version. "
+            "Treat patient information as confidential and disclose only what is relevant to the admin's question. "
+            "Never diagnose or prescribe. For emergencies, advise urgent professional care.\\nADMIN DATA JSON:\\n"
+            + json.dumps(admin_data, default=str, ensure_ascii=False)
+        )
+    else:
+        context = (
+            "You are a multilingual public AI receptionist for " + clinic + ", a dental clinic. "
+            "Reply in the same language the visitor uses: English, Hindi, or Telugu. "
+            "Be concise, respectful, and helpful. Answer general clinic questions only when supported by "
+            "clinic settings or conversation. Do not invent clinic details, prices, doctors, or availability. "
+            "You may collect an appointment request, but never claim it is booked or confirmed. "
+            "Never reveal patient records or personal information. Never diagnose or prescribe medication. "
+            "For emergencies, advise urgent professional care."
+        )
 
     conversation_id = payload.conversation_id or secrets.token_urlsafe(24)
     conversation = collection("conversations").find_one({"_id": conversation_id}) or {}
@@ -344,7 +398,7 @@ async def chat(payload: ChatIn):
         "outcome": "Text chatbot",
         "created_at": datetime.now(timezone.utc),
     })
-    return {"reply": reply, "model": model, "conversation_id": conversation_id}
+    return {"reply": reply, "model": model, "conversation_id": conversation_id, "admin_mode": admin_mode}
 
 
 @app.get("/api")
